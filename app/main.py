@@ -11,6 +11,7 @@ import hashlib
 import jwt
 import random
 import asyncio
+import httpx
 
 # Import content generation service
 from app.services.content_generation import (
@@ -397,37 +398,50 @@ def get_content(content_id: int, current_user: User = Depends(get_current_user),
         "created_at": content.created_at.isoformat()
     }
 
-# AI Generation - Content (Phase 1: API优先)
+# AI Generation - Content (Phase 1: API优先，带快速fallback)
 @app.post("/api/v1/ai/generate-script")
 async def generate_script_endpoint(req: GenerateScriptRequest, current_user: User = Depends(get_current_user)):
-    """生成文案/脚本 - Phase 1使用API Providers"""
+    """生成文案/脚本 - 优先使用API，失败快速返回模拟数据"""
+    import asyncio
+    from app.services.content_generation import generate_script_prompt, parse_script_response, generate_mock_script
+    
+    prompt = generate_script_prompt(req)
+    
+    # 尝试调用API，但设置短超时（防止隧道断开）
+    ai_response = None
     try:
-        # 构建提示词
-        from app.services.content_generation import generate_script_prompt, parse_script_response, generate_mock_script
-        
-        prompt = generate_script_prompt(req)
-        
-        # 使用API Providers（自动选择可用API）
-        ai_response = await generate_copywriting(prompt, complexity="normal")
-        
-        if ai_response:
-            # 解析AI返回的内容
-            result = parse_script_response(ai_response, req.platform)
-            return {
-                "title": result.title,
-                "hook": result.hook,
-                "script": result.script,
-                "tags": result.tags,
-                "platform": result.platform,
-                "word_count": result.word_count,
-            }
-        else:
-            # 使用模拟数据
-            return generate_mock_script(req)
+        ai_response = await asyncio.wait_for(
+            generate_copywriting(prompt, complexity="normal"),
+            timeout=15.0  # 15秒超时
+        )
+    except asyncio.TimeoutError:
+        print("DeepSeek API超时，使用模拟数据")
     except Exception as e:
-        # Fallback to mock data
-        from app.services.content_generation import generate_mock_script
-        return generate_mock_script(req)
+        print(f"API调用失败: {e}")
+    
+    if ai_response:
+        # 解析AI返回的内容
+        result = parse_script_response(ai_response, req.platform)
+        return {
+            "title": result.title,
+            "hook": result.hook,
+            "script": result.script,
+            "tags": result.tags,
+            "platform": result.platform,
+            "word_count": result.word_count,
+        }
+    else:
+        # 使用模拟数据
+        mock = generate_mock_script(req)
+        return {
+            "title": mock.title,
+            "hook": mock.hook,
+            "script": mock.script,
+            "tags": mock.tags,
+            "platform": mock.platform,
+            "word_count": mock.word_count,
+            "source": "mock"  # 标记为模拟数据
+        }
 
 @app.post("/api/v1/ai/generate-titles")
 async def generate_titles_endpoint(req: GenerateTitlesRequest, current_user: User = Depends(get_current_user)):
